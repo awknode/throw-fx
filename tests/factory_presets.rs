@@ -1,7 +1,7 @@
 //! Factory presets. `cargo test --test factory_presets` checks every preset names real
 //! params with legal values and plays it (bounded, finite, SAFE holds 0 dB); with
 //! PRESET_OUT=dir it writes the .awkp files. Anything a preset leaves out loads at its default.
-use nih_plug::prelude::*;
+use nice_plug::prelude::*;
 use serde_json::{json, Map, Value};
 use throw_fx::*;
 
@@ -125,7 +125,7 @@ fn factory_presets_are_valid() {
     let dir = std::env::var("PRESET_OUT").ok();
     for p in PRESETS {
         let v = build(&params, p.1);
-        let _: nih_plug::wrapper::state::PluginState = serde_json::from_value(v.clone()).unwrap();
+        let _: nice_plug::plugin::PluginState = serde_json::from_value(v.clone()).unwrap();
         let st = state(p);
         let mut e = Engine::new(48000.0, 1);
         let mut s = 7u32;

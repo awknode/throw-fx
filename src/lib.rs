@@ -11,7 +11,7 @@
 //! range (delay wobble, pan, loop filter, shimmer interval); SCATTER rolls a
 //! weighted path every time a new phrase starts.
 
-use nih_plug::prelude::*;
+use nice_plug::prelude::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -19,7 +19,9 @@ mod analyzer;
 mod awk_ui;
 pub mod comp;
 pub mod dsp;
+
 mod editor;
+mod nice_app;
 mod oversample;
 pub mod params;
 mod presets;
@@ -632,16 +634,17 @@ impl Plugin for ThrowFx {
     const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[AudioIOLayout { main_input_channels: NonZeroU32::new(2), main_output_channels: NonZeroU32::new(2), ..AudioIOLayout::const_default() }];
     const MIDI_INPUT: MidiConfig = MidiConfig::None;
     const SAMPLE_ACCURATE_AUTOMATION: bool = false;
+    type Editor = crate::nice_app::AwkEditor;
     type SysExMessage = ();
     type BackgroundTask = ();
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
     }
-    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
         editor::create(self.params.clone(), self.shared.clone())
     }
-    fn initialize(&mut self, _layout: &AudioIOLayout, cfg: &BufferConfig, _ctx: &mut impl InitContext<Self>) -> bool {
+    fn activate(&mut self, _layout: &AudioIOLayout, cfg: &BufferConfig, _ctx: &mut impl ActivateContext<Self>) -> bool {
         self.eng = Engine::new(cfg.sample_rate, self.params.os.value()).with_shared(self.shared.clone());
         true
     }
@@ -687,5 +690,5 @@ impl Vst3Plugin for ThrowFx {
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Fx, Vst3SubCategory::Delay, Vst3SubCategory::Reverb];
 }
 
-nih_export_clap!(ThrowFx);
-nih_export_vst3!(ThrowFx);
+nice_export_clap!(ThrowFx);
+nice_export_vst3!(ThrowFx);

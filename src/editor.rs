@@ -11,9 +11,9 @@ use crate::awk_ui::*;
 use crate::params::*;
 use crate::presets::PresetBar;
 use crate::{get, Shared, N_GEN};
-use nih_plug::prelude::*;
-use nih_plug_egui::create_egui_editor;
-use nih_plug_egui::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind};
+use nice_plug::prelude::*;
+use nice_plug_egui::create_egui_editor;
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -102,10 +102,16 @@ fn new_state(name: &'static str) -> St {
     St { presets: PresetBar::new(name), skin, an_in: Analyzer::default(), an_out: Analyzer::default(), hist: vec![[0.0; N_GEN + 1]; HIST], rng: 0x2f6b_1a93, rolled: 0.0, last_rolls: 0, path_flash: 0.0 }
 }
 
-pub(crate) fn create(params: Arc<FxParams>, shared: Arc<Shared>) -> Option<Box<dyn Editor>> {
+pub(crate) fn create(params: Arc<FxParams>, shared: Arc<Shared>) -> Option<crate::nice_app::AwkEditor> {
     let state = params.editor_state.clone();
     let st = new_state("Throw FX");
-    create_egui_editor(state, st, |ctx, _| fonts(ctx), move |ctx, setter, st| frame(ctx, setter, st, params.as_ref(), shared.as_ref()))
+    create_egui_editor(state, nice_plug_egui::RepaintNotifier::new(), nice_plug_egui::EguiNiceSettings::default(), crate::nice_app::AwkApp::new(fonts, {
+        let mut __st = st;
+        Box::new(move |ctx: &mut egui::Ui, setter: &ParamSetter| {
+            let st = &mut __st;
+            frame(ctx, setter, st, params.as_ref(), shared.as_ref())
+        })
+    }))
 }
 
 fn fonts(ctx: &egui::Context) {
@@ -196,9 +202,9 @@ fn panel(pa: &Painter, th: &Th, r: Rect, title: &str, col: Color32) {
 
 /// The knob: soft-shadowed cap, coloured value arc (from the centre when bipolar), pointer, label, value.
 #[allow(clippy::too_many_arguments)]
-fn knob(ui: &mut egui::Ui, setter: &ParamSetter, th: &Th, c: Pos2, r: f32, param: &FloatParam, col: Color32, label: &str, value: &str, id: impl std::hash::Hash, dim: bool) -> Response {
+fn knob(ui: &mut egui::Ui, setter: &ParamSetter, th: &Th, c: Pos2, r: f32, param: &FloatParam, col: Color32, label: &str, value: &str, id: impl std::hash::Hash + std::fmt::Debug, dim: bool) -> Response {
     let rect = Rect::from_center_size(c, vec2(r * 2.0 + 14.0, r * 2.0 + 14.0));
-    let uid = ui.id().with(("kn", id));
+    let uid = ui.scope_id().with(("kn", id));
     let resp = ui.interact(rect, uid, Sense::click_and_drag());
     knob_input(ui, setter, &resp, uid.with("d"), param);
     let pa = ui.painter();
@@ -228,8 +234,8 @@ fn knob(ui: &mut egui::Ui, setter: &ParamSetter, th: &Th, c: Pos2, r: f32, param
     resp
 }
 
-fn chip(ui: &mut egui::Ui, pa: &Painter, th: &Th, r: Rect, label: &str, on: bool, col: Color32, id: impl std::hash::Hash) -> Response {
-    let resp = ui.interact(r, ui.id().with(("chip", id)), Sense::click());
+fn chip(ui: &mut egui::Ui, pa: &Painter, th: &Th, r: Rect, label: &str, on: bool, col: Color32, id: impl std::hash::Hash + std::fmt::Debug) -> Response {
+    let resp = ui.interact(r, ui.scope_id().with(("chip", id)), Sense::click());
     let hot = resp.hovered();
     pa.rect_filled(r, rr(4.0), if on { col } else if hot { th.faint } else { th.raised });
     pa.rect_stroke(r, rr(4.0), Stroke::new(1.0, if on { col } else { th.edge }), StrokeKind::Inside);
@@ -238,8 +244,8 @@ fn chip(ui: &mut egui::Ui, pa: &Painter, th: &Th, r: Rect, label: &str, on: bool
 }
 
 /// A horizontal slider for a 0..1 param (drag or click; double-click = default).
-fn hbar(ui: &mut egui::Ui, setter: &ParamSetter, pa: &Painter, th: &Th, r: Rect, prm: &FloatParam, col: Color32, id: impl std::hash::Hash) -> Response {
-    let resp = ui.interact(r.expand2(vec2(0.0, 4.0)), ui.id().with(("hb", id)), Sense::click_and_drag());
+fn hbar(ui: &mut egui::Ui, setter: &ParamSetter, pa: &Painter, th: &Th, r: Rect, prm: &FloatParam, col: Color32, id: impl std::hash::Hash + std::fmt::Debug) -> Response {
+    let resp = ui.interact(r.expand2(vec2(0.0, 4.0)), ui.scope_id().with(("hb", id)), Sense::click_and_drag());
     if resp.double_clicked() {
         set_norm(setter, prm, prm.default_normalized_value());
     } else {
@@ -265,7 +271,9 @@ fn hbar(ui: &mut egui::Ui, setter: &ParamSetter, pa: &Painter, th: &Th, r: Rect,
 
 // ------------------------------------------------------------------ frame
 
-fn frame(ctx: &egui::Context, setter: &ParamSetter, st: &mut St, p: &FxParams, sh: &Shared) {
+fn frame(root: &mut egui::Ui, setter: &ParamSetter, st: &mut St, p: &FxParams, sh: &Shared) {
+    let ctx_owned = root.ctx().clone();
+    let ctx = &ctx_owned;
     ctx.request_repaint_after(std::time::Duration::from_millis(33));
     st.skin.begin(ctx);
     st.an_in.update(&sh.spec_in);
@@ -286,7 +294,7 @@ fn frame(ctx: &egui::Context, setter: &ParamSetter, st: &mut St, p: &FxParams, s
     st.path_flash *= 0.9;
     st.rolled *= 0.88;
     let th = if p.paper.load(Ordering::Relaxed) { LIGHT } else { DARK };
-    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(th.bg)).show(ctx, |ui| {
+    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(th.bg)).show(root, |ui| {
         let whole = ui.max_rect();
         let o = whole.min.to_vec2();
         let at = |x: f32, y: f32| pos2(x, y) + o;
@@ -487,7 +495,7 @@ fn macros(ui: &mut egui::Ui, setter: &ParamSetter, st: &mut St, p: &FxParams, sh
     // ROLL
     let rx = r.left() + 7.0 * (tw + gap);
     let rb = Rect::from_min_max(pos2(rx, r.top()), pos2(r.right(), r.bottom()));
-    let resp = ui.interact(rb, ui.id().with("roll"), Sense::click()).on_hover_text("ROLL: new random values for every unlocked macro, kept inside safe ranges (TIME snaps to a note value)");
+    let resp = ui.interact(rb, ui.scope_id().with("roll"), Sense::click()).on_hover_text("ROLL: new random values for every unlocked macro, kept inside safe ranges (TIME snaps to a note value)");
     let hot = resp.hovered();
     pa.rect_filled(rb.translate(vec2(0.0, 2.0)), rr(8.0), Color32::from_black_alpha(if th.light { 30 } else { 90 }));
     pa.rect_filled(rb, rr(8.0), mix_col(if hot { th.raised } else { th.panel }, ACCENT, 0.15 + 0.6 * st.rolled));
@@ -709,19 +717,17 @@ fn footer(ui: &mut egui::Ui, setter: &ParamSetter, st: &mut St, p: &FxParams, sh
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nih_plug::context::gui::GuiContext;
-    use nih_plug::wrapper::state::PluginState;
-    use nih_plug_egui::egui::{epaint, Event, ImageData, Modifiers, PointerButton, RawInput, TextureId, TextureWrapMode, Vec2};
+    use nice_plug::context::gui::GuiContextInner;
+    use nice_plug::plugin::PluginState;
+    use egui::{epaint, Event, ImageData, Modifiers, PointerButton, RawInput, TextureId, TextureWrapMode, Vec2};
     use std::collections::HashMap;
 
     struct Mock;
-    impl GuiContext for Mock {
+    impl GuiContextInner for Mock {
         fn plugin_api(&self) -> PluginApi {
             PluginApi::Vst3
         }
-        fn request_resize(&self) -> bool {
-            true
-        }
+        fn request_restart(&self) {}
         unsafe fn raw_begin_set_parameter(&self, _p: ParamPtr) {}
         unsafe fn raw_set_parameter_normalized(&self, _p: ParamPtr, _n: f32) {}
         unsafe fn raw_end_set_parameter(&self, _p: ParamPtr) {}
@@ -738,10 +744,9 @@ mod tests {
         repeat: bool,
     }
     fn apply_delta(texs: &mut HashMap<TextureId, Tex>, out: &egui::FullOutput) {
-        for (id, d) in &out.textures_delta.set {
+        for (id, d) in out.textures_delta.set.iter().flat_map(|(id, ds)| ds.iter().map(move |d| (id, d))) {
             let (w, h, px): (usize, usize, Vec<[f32; 4]>) = match &d.image {
                 ImageData::Color(c) => (c.size[0], c.size[1], c.pixels.iter().map(|p| [p.r() as f32 / 255.0, p.g() as f32 / 255.0, p.b() as f32 / 255.0, p.a() as f32 / 255.0]).collect()),
-                ImageData::Font(f) => (f.size[0], f.size[1], f.srgba_pixels(None).map(|p| [p.r() as f32 / 255.0, p.g() as f32 / 255.0, p.b() as f32 / 255.0, p.a() as f32 / 255.0]).collect()),
             };
             let repeat = d.options.wrap_mode == TextureWrapMode::Repeat;
             if let Some(pos) = d.pos {
@@ -830,8 +835,8 @@ mod tests {
             for y in (50..900).step_by(23) {
                 for x in (10..1110).step_by(41) {
                     let q = Pos2::new(x as f32, y as f32);
-                    let _ = ctx.run(raw(i, vec![Event::PointerMoved(q), Event::PointerButton { pos: q, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]), |c| frame(c, &setter, &mut st, &p, &sh));
-                    let _ = ctx.run(raw(i + 1, vec![Event::PointerButton { pos: q, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]), |c| frame(c, &setter, &mut st, &p, &sh));
+                    let _ = ctx.run_ui(raw(i, vec![Event::PointerMoved(q), Event::PointerButton { pos: q, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]), |c| frame(c, &setter, &mut st, &p, &sh));
+                    let _ = ctx.run_ui(raw(i + 1, vec![Event::PointerButton { pos: q, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]), |c| frame(c, &setter, &mut st, &p, &sh));
                     i += 2;
                 }
             }
@@ -899,7 +904,7 @@ mod tests {
             }
             let mut last = None;
             for fr in 0..3 {
-                last = Some(ctx.run(raw(n * 10 + fr, vec![]), |c| frame(c, &setter, &mut st, pp, &sh)));
+                last = Some(ctx.run_ui(raw(n * 10 + fr, vec![]), |c| frame(c, &setter, &mut st, pp, &sh)));
                 if fr < 2 {
                     apply_delta(&mut texs, last.as_ref().unwrap());
                 }

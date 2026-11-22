@@ -5,8 +5,8 @@
 //! chaos (random engine) and glue settings.
 
 use crate::awk_ui;
-use nih_plug::prelude::*;
-use nih_plug_egui::EguiState;
+use nice_plug::prelude::*;
+use nice_plug_egui::EguiEditorState;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
@@ -81,8 +81,8 @@ fn names(list: &'static [&'static str]) -> Arc<dyn Fn(i32) -> String + Send + Sy
 
 #[derive(Params)]
 pub struct FxParams {
-    #[persist = "editor-state"]
-    pub editor_state: Arc<EguiState>,
+    /// window size (hosts keep track of it; not persisted)
+    pub editor_state: Arc<EguiEditorState>,
     #[persist = "paper"]
     pub paper: Arc<AtomicBool>,
 
@@ -214,7 +214,7 @@ impl Default for FxParams {
         let mut mix = awk_ui::mix_param();
         mix = mix.with_value_to_string(formatters::v2s_f32_percentage(0));
         Self {
-            editor_state: EguiState::from_size(crate::editor::WIDTH, crate::editor::HEIGHT),
+            editor_state: EguiEditorState::from_size(nice_plug::editor::dpi::LogicalSize::new((crate::editor::WIDTH) as f64, (crate::editor::HEIGHT) as f64), 1.0),
             paper: Arc::new(AtomicBool::new(false)),
             mix,
             bypass: awk_ui::bypass_param(),
