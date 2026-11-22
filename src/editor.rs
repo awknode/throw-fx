@@ -564,8 +564,9 @@ fn throws_bank(ui: &mut egui::Ui, setter: &ParamSetter, p: &FxParams, sh: &Share
     // group brackets
     for (a, b, name) in [(0usize, 0usize, "REVERSE"), (1, 3, "CHOPS"), (4, 7, "DELAYS")] {
         let (xa, xb) = (x0 + a as f32 * step + 8.0, x0 + (b as f32 + 1.0) * step - 8.0);
-        txt(&pa, pos2((xa + xb) * 0.5, r.top() + 11.0), Align2::CENTER_CENTER, name, mono(8.5), TCOL[a], 1.5);
-        line(&pa, pos2(xa, r.top() + 20.0), pos2(xb, r.top() + 20.0), al(TCOL[a], 0.5), 1.0);
+        // label sits ON the line (bottom-aligned), the line underlines the group
+        txt(&pa, pos2((xa + xb) * 0.5, r.top() + 17.0), Align2::CENTER_BOTTOM, name, mono(8.5), TCOL[a], 1.5);
+        line(&pa, pos2(xa, r.top() + 22.0), pos2(xb, r.top() + 22.0), al(TCOL[a], 0.5), 1.0);
     }
     for i in 0..8 {
         let c = pos2(x0 + (i as f32 + 0.5) * step, r.top() + 56.0);
