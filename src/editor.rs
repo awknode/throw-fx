@@ -99,7 +99,7 @@ struct St {
 fn new_state(name: &'static str) -> St {
     let mut skin = Skin::new(Look::Riso, ACCENT, "THROW FX", env!("CARGO_PKG_VERSION"), "");
     skin.name_font = Some(head(22.0));
-    St { presets: PresetBar::new(name), skin, an_in: Analyzer::default(), an_out: Analyzer::default(), hist: vec![[0.0; N_GEN + 1]; HIST], rng: 0x2f6b_1a93, rolled: 0.0, last_rolls: 0, path_flash: 0.0 }
+    St { presets: PresetBar::new(name).with_dice(&["gmix", "safe", "os", "out"]), skin, an_in: Analyzer::default(), an_out: Analyzer::default(), hist: vec![[0.0; N_GEN + 1]; HIST], rng: 0x2f6b_1a93, rolled: 0.0, last_rolls: 0, path_flash: 0.0 }
 }
 
 pub(crate) fn create(params: Arc<FxParams>, shared: Arc<Shared>) -> Option<crate::nice_app::AwkEditor> {
