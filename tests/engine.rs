@@ -147,8 +147,9 @@ fn every_throw_knob_throws_and_dies_away() {
 
 #[test]
 fn chops_are_in_time() {
-    // 16TH CHOP at 120 BPM: 1/16 = 6000 samples, open for the first 3000 of each
-    let st = with(|s| { s.mac[0] = 0.0; s.mac[5] = 0.0; s.thr[1] = 1.0; });
+    // 16TH CHOP at 120 BPM: 1/16 = 6000 samples, open for the first 3000 of each.
+    // SEND mode: in INSERT (the default since 0.2.0) the chop also cuts the dry, which this wet measure would count.
+    let st = with(|s| { s.mode = 0; s.mac[0] = 0.0; s.mac[5] = 0.0; s.thr[1] = 1.0; });
     let mut e = Engine::new(SR, 1);
     let x = noise(96000, 0.4);
     let (l, _) = run(&mut e, &st, &x);

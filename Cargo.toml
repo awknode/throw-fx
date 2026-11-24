@@ -1,6 +1,6 @@
 [package]
 name = "throw_fx"
-version = "0.1.2"
+version = "0.3.0"
 edition = "2021"
 authors = ["awk studios"]
 description = "Throw effects: send-and-forget delay + space with a constrained random engine"

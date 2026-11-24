@@ -44,6 +44,8 @@ pub const MACROS: [&str; 7] = ["THROW", "SPACE", "TIME", "COLOR", "CHAOS", "DUCK
 /// TIME snaps to these (name, quarter notes)
 pub const DIVS: [(&str, f32); 7] = [("1/16", 0.25), ("1/8T", 1.0 / 3.0), ("1/8", 0.5), ("1/8D", 0.75), ("1/4", 1.0), ("1/4D", 1.5), ("1/2", 2.0)];
 pub const ROUTES: [&str; 4] = ["PARALLEL", "SERIES", "DELAY", "SPACE"];
+/// SEND: dry untouched, effects added on top. INSERT: the effects go on the sound itself.
+pub const MODES: [&str; 2] = ["SEND", "INSERT"];
 /// (name, Patina SPACE flavor)
 pub const VERBS: [(&str, usize); 8] = [("PLATE", V_PLATE), ("ROOM", V_ROOM), ("HALL", V_HALL), ("CATHEDRAL", V_CATHEDRAL), ("AMBIENCE", V_AMBIENCE), ("VAULT", V_VAULT), ("LO-FI", V_LOFI), ("SPRING", V_SPRING)];
 pub const SHIMS: [(&str, f32); 4] = [("OFF", 0.0), ("+12", 12.0), ("-12", -12.0), ("+7", 7.0)];
@@ -90,6 +92,9 @@ pub struct FxParams {
     pub mix: FloatParam,
     #[id = "bypass"]
     pub bypass: BoolParam,
+    /// Window size (1.0 = 100%), saved with the project. 0 = not set: open at the default.
+    #[persist = "ui-scale"]
+    pub ui_scale: Arc<std::sync::RwLock<f32>>,
     #[id = "safe"]
     pub safe: BoolParam,
     #[id = "os"]
@@ -143,6 +148,9 @@ pub struct FxParams {
     pub drive: FloatParam,
 
     // ---- delay / space
+    /// SEND / INSERT (see MODES)
+    #[id = "mode"]
+    pub mode: IntParam,
     #[id = "route"]
     pub route: IntParam,
     /// delay <-> space level
@@ -218,15 +226,16 @@ impl Default for FxParams {
             paper: Arc::new(AtomicBool::new(false)),
             mix,
             bypass: awk_ui::bypass_param(),
+            ui_scale: Arc::new(std::sync::RwLock::new(0.0)),
             safe: awk_ui::safe_param(),
             os,
             out: FloatParam::new("Output", 0.0, FloatRange::Linear { min: -12.0, max: 12.0 }).with_unit(" dB").with_value_to_string(formatters::v2s_f32_rounded(1)),
-            throw: pct("Throw", 0.0).with_smoother(SmoothingStyle::Linear(10.0)),
+            throw: pct("Throw", 0.5).with_smoother(SmoothingStyle::Linear(10.0)),
             space: pct("Space", 0.5),
             time: FloatParam::new("Time", 0.667, FloatRange::Linear { min: 0.0, max: 1.0 }).with_value_to_string(Arc::new(|v| DIVS[div_of(v)].0.to_string())),
             color: pct("Color", 0.5),
             chaos: pct("Chaos", 0.0),
-            duck: pct("Duck", 0.5),
+            duck: pct("Duck", 0.0),
             wash: pct("Wash", 0.0),
             lk0: BoolParam::new("Lock Throw", true).non_automatable(),
             lk1: BoolParam::new("Lock Space", false).non_automatable(),
@@ -235,9 +244,10 @@ impl Default for FxParams {
             lk4: BoolParam::new("Lock Chaos", false).non_automatable(),
             lk5: BoolParam::new("Lock Duck", false).non_automatable(),
             lk6: BoolParam::new("Lock Wash", true).non_automatable(),
-            hp: freq("Low Cut", 160.0, 20.0, 1000.0),
-            lp: freq("High Cut", 9000.0, 1500.0, 20000.0),
+            hp: freq("Low Cut / Crossover", 60.0, 20.0, 1000.0),
+            lp: freq("High Cut", 20000.0, 1500.0, 20000.0),
             drive: pct("Drive", 0.2),
+            mode: IntParam::new("Mode", 1, IntRange::Linear { min: 0, max: 1 }).with_value_to_string(names(&MODES)),
             route: IntParam::new("Route", 0, IntRange::Linear { min: 0, max: 3 }).with_value_to_string(names(&ROUTES)),
             bal: pct("Delay / Space", 0.5),
             ping: BoolParam::new("Ping-Pong", true),

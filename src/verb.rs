@@ -25,7 +25,10 @@ pub struct Reverb {
     len_t: [f32; 8],
     g: [f32; 8],
     damp: [Lp1; 8],
-    damp_a: f32,
+    /// first-order allpass interpolator state per line (flat magnitude, unlike linear/cubic reads)
+    ap_y: [f32; 8],
+    /// per-line absorption filter coefficient (Jot): highs decay in rt * hf_ratio
+    damp_a: [f32; 8],
     diff: [[Allpass; 4]; 2],
     diff_g: f32,
     pre: [Line; 2],
@@ -52,7 +55,8 @@ impl Reverb {
             len_t: [1.0; 8],
             g: [0.0; 8],
             damp: [Lp1::default(); 8],
-            damp_a: 1.0,
+            ap_y: [0.0; 8],
+            damp_a: [1.0; 8],
             diff: std::array::from_fn(|_| std::array::from_fn(|_| Allpass::new((0.006 * 2.0 * sr) as usize + 8))),
             diff_g: 0.6,
             pre: [Line::new((0.26 * sr) as usize + (0.03 * 2.5 * sr) as usize), Line::new((0.26 * sr) as usize + (0.03 * 2.5 * sr) as usize)],
@@ -75,6 +79,7 @@ impl Reverb {
     pub fn reset(&mut self) {
         self.lines.iter_mut().for_each(|l| l.clear());
         self.damp = [Lp1::default(); 8];
+        self.ap_y = [0.0; 8];
         self.diff.iter_mut().flatten().for_each(|a| a.clear());
         self.pre.iter_mut().for_each(|l| l.clear());
         self.hp.iter_mut().for_each(|h| h.clear());
@@ -115,7 +120,10 @@ impl Reverb {
         };
         self.diff_g = dg;
         self.er = er;
-        self.damp_a = op_a((damp_f * bright).max(500.0), sr);
+        // 0.3.0: damping as a high-frequency decay time (Jot absorption filters), not a fixed low-pass
+        // run once per loop pass (that made every long tail dark: ~1.9 kHz centroid vs Serum's ~11 kHz).
+        // k[3] 0 = highs ring as long as the lows; 0.8 = highs die ~10x sooner. `bright` per variant.
+        let hf_ratio = (10f32.powf(-1.25 * k[3]) * (bright as f32).sqrt()).clamp(0.02, 1.0);
         self.mod_d = k[4] * mod_ms * 0.001 * sr;
         for i in 0..8 {
             self.len_t[i] = (BASE[set][i] * scale * 0.001 * sr).min(self.lines[i].cap() as f32 - self.mod_d - 8.0);
@@ -123,6 +131,9 @@ impl Reverb {
                 self.len[i] = self.len_t[i];
             }
             self.g[i] = 10f32.powf(-3.0 * self.len_t[i] / (sr * rt));
+            let g_hf = 10f32.powf(-3.0 * self.len_t[i] / (sr * rt * hf_ratio));
+            let p = ((self.g[i] - g_hf) / (self.g[i] + g_hf)).clamp(0.0, 0.98);
+            self.damp_a[i] = 1.0 - p;
             self.er_n[i] = ((BASE[3][i] * scale * 0.001 * sr) as usize).min(self.pre[0].cap() - (0.26 * sr) as usize);
         }
         for (j, ms) in DIFF_MS.iter().enumerate() {
@@ -155,11 +166,18 @@ impl Reverb {
             self.len[i] += 0.0002 * (self.len_t[i] - self.len[i]);
             self.mod_ph[i] = (self.mod_ph[i] + MOD_HZ[i] * inc).fract();
             let d = self.len[i] + self.mod_d * (1.0 + (TAU * self.mod_ph[i]).sin());
-            y[i] = self.lines[i].frac(d);
+            // allpass interpolation: a linear (or cubic) read at a moving fraction is a gentle low-pass on
+            // every pass, which capped the tail near 6-7 kHz however bright COLOR was
+            let n = (d - 0.5).floor().max(1.0);
+            let fr = d - n;
+            let a = (1.0 - fr) / (1.0 + fr);
+            let v = a * self.lines[i].at(n as usize) + self.lines[i].at(n as usize + 1) - a * self.ap_y[i];
+            self.ap_y[i] = v;
+            y[i] = v;
         }
         let mut z = [0.0f32; 8];
         for i in 0..8 {
-            z[i] = self.damp[i].tick(y[i], self.damp_a) * self.g[i];
+            z[i] = self.damp[i].tick(y[i], self.damp_a[i]) * self.g[i];
         }
         hadamard8(&mut z);
         for i in 0..8 {

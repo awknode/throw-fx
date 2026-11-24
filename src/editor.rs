@@ -105,6 +105,7 @@ fn new_state(name: &'static str) -> St {
 pub(crate) fn create(params: Arc<FxParams>, shared: Arc<Shared>) -> Option<crate::nice_app::AwkEditor> {
     let state = params.editor_state.clone();
     let st = new_state("Throw FX");
+    crate::presets::apply_scale(&state, &params.ui_scale);
     create_egui_editor(state, nice_plug_egui::RepaintNotifier::new(), nice_plug_egui::EguiNiceSettings::default(), crate::nice_app::AwkApp::new(fonts, {
         let mut __st = st;
         Box::new(move |ctx: &mut egui::Ui, setter: &ParamSetter| {
@@ -306,7 +307,7 @@ fn frame(root: &mut egui::Ui, setter: &ParamSetter, st: &mut St, p: &FxParams, s
         throws_bank(ui, setter, p, sh, &th, Rect::from_min_size(at(16.0, 488.0), vec2(1088.0, 124.0)));
         sections(ui, setter, p, sh, &th, at(16.0, 624.0));
         footer(ui, setter, st, p, sh, whole);
-        let _ = st.presets.strip(ui, setter, p, whole, &st.skin, &p.mix, &p.bypass);
+        let _ = st.presets.strip(ui, setter, p, whole, &st.skin, &p.mix, &p.bypass, &p.ui_scale);
     });
 }
 
@@ -562,10 +563,18 @@ const THINT: [&str; 8] = [
 fn throws_bank(ui: &mut egui::Ui, setter: &ParamSetter, p: &FxParams, sh: &Shared, th: &Th, r: Rect) {
     let pa = ui.painter().clone();
     panel(&pa, th, r, "THROWS", TCOL[1]);
-    txt(&pa, r.min + vec2(22.0, 40.0), Align2::LEFT_CENTER, "ONE KNOB", mono(8.5), th.dim, 1.0);
-    txt(&pa, r.min + vec2(22.0, 53.0), Align2::LEFT_CENTER, "PER THROW", mono(8.5), th.dim, 1.0);
-    txt(&pa, r.min + vec2(22.0, 66.0), Align2::LEFT_CENTER, "AUTOMATE IT", mono(8.5), th.dim, 1.0);
-    txt(&pa, r.min + vec2(22.0, 79.0), Align2::LEFT_CENTER, "ON THE WORD", mono(8.5), th.dim, 1.0);
+    // SEND / INSERT: is the effect added on top, or on the sound itself?
+    let mode = p.mode.value().clamp(0, 1) as usize;
+    for (i, s) in crate::params::MODES.iter().enumerate() {
+        let cr = Rect::from_min_size(r.min + vec2(18.0 + i as f32 * 58.0, 34.0), vec2(54.0, 24.0));
+        let hint = ["SEND: your sound passes untouched, the throws and effects are added on top", "INSERT: the effects go on the sound itself. Chops cut it, CHAOS stutters it, MIX 100% = fully processed. Below the CROSSOVER (TONE panel) stays clean."][i];
+        if chip(ui, &pa, th, cr, s, mode == i, TCOL[1], ("mode", i)).on_hover_text(hint).clicked() {
+            set_int(setter, &p.mode, i as i32);
+        }
+    }
+    let sub = if mode == 1 { ["ON THE SOUND", "ITSELF"] } else { ["ADDED ON TOP", "OF THE DRY"] };
+    txt(&pa, r.min + vec2(22.0, 72.0), Align2::LEFT_CENTER, sub[0], mono(8.5), th.dim, 1.0);
+    txt(&pa, r.min + vec2(22.0, 85.0), Align2::LEFT_CENTER, sub[1], mono(8.5), th.dim, 1.0);
     let ts = p.throws();
     let x0 = r.left() + 150.0;
     let step = (r.width() - 180.0) / 8.0;
@@ -599,7 +608,8 @@ fn sections(ui: &mut egui::Ui, setter: &ParamSetter, p: &FxParams, sh: &Shared, 
     let r = Rect::from_min_size(o, vec2(196.0, h));
     panel(&pa, th, r, "TONE", MCOL[3]);
     let at = |x: f32, y: f32| r.min + vec2(x, y);
-    knob(ui, setter, th, at(52.0, 72.0), 18.0, &p.hp, MCOL[3], "LOW CUT", &format!("{} Hz", hzs(p.hp.value())), "hp", false).on_hover_text("Cut the lows before they reach the throw (keeps the bass dry)");
+    let ins = p.mode.value() == 1;
+    knob(ui, setter, th, at(52.0, 72.0), 18.0, &p.hp, MCOL[3], if ins { "CROSSOVER" } else { "LOW CUT" }, &format!("{} Hz", hzs(p.hp.value())), "hp", false).on_hover_text(if ins { "CROSSOVER: below this the sound stays clean and untouched; above it gets chopped, stuttered and thrown. 20 Hz = the whole sound." } else { "Cut the lows before they reach the throw (keeps the bass dry)" });
     knob(ui, setter, th, at(144.0, 72.0), 18.0, &p.lp, MCOL[3], "HIGH CUT", &format!("{} Hz", hzs(p.lp.value())), "lp", false).on_hover_text("Cut the highs before the throw (less sibilance in the repeats)");
     knob(ui, setter, th, at(98.0, 150.0), 18.0, &p.drive, MCOL[3], "DRIVE", &pc(p.drive.value()), "drv", false).on_hover_text("Saturate what goes into the throw");
 

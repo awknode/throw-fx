@@ -25,6 +25,8 @@ mod nice_app;
 mod oversample;
 pub mod params;
 mod presets;
+#[cfg(test)]
+mod effect_audit;
 pub mod throws;
 pub mod verb;
 
@@ -85,6 +87,7 @@ pub struct State {
     pub hp: f32,
     pub lp: f32,
     pub drive: f32,
+    pub mode: usize,
     pub route: usize,
     pub bal: f32,
     pub ping: bool,
@@ -109,7 +112,7 @@ pub struct State {
 }
 impl Default for State {
     fn default() -> Self {
-        Self { mac: [0.0, 0.5, 0.667, 0.5, 0.0, 0.5, 0.0], hp: 160.0, lp: 9000.0, drive: 0.2, route: 0, bal: 0.5, ping: true, slew: false, drift: 0.2, vtype: 2, shim: 0, shim_amt: 0.4, c_rate: 0.35, c_smooth: 0.5, scatter: 0.0, w: [0.6, 0.6, 0.3, 0.4, 0.2], d_rel: 0.4, glue: 0.0, g_model: 3, thr: [0.0; throws::N_THR], mix: 1.0, out_db: 0.0, safe: true, bypass: false, os: 1 }
+        Self { mac: [0.5, 0.5, 0.667, 0.5, 0.0, 0.0, 0.0], hp: 60.0, lp: 20000.0, drive: 0.2, mode: 1, route: 0, bal: 0.5, ping: true, slew: false, drift: 0.2, vtype: 2, shim: 0, shim_amt: 0.4, c_rate: 0.35, c_smooth: 0.5, scatter: 0.0, w: [0.6, 0.6, 0.3, 0.4, 0.2], d_rel: 0.4, glue: 0.0, g_model: 3, thr: [0.0; throws::N_THR], mix: 1.0, out_db: 0.0, safe: true, bypass: false, os: 1 }
     }
 }
 impl State {
@@ -121,6 +124,7 @@ impl State {
             hp: p.hp.value(),
             lp: p.lp.value(),
             drive: p.drive.value(),
+            mode: p.mode.value().clamp(0, 1) as usize,
             route: p.route.value().clamp(0, 3) as usize,
             bal: p.bal.value(),
             ping: p.ping.value(),
@@ -289,7 +293,8 @@ impl Delay {
             y
         };
         if ping {
-            self.line[0].push(soft(0.5 * (x[0] + x[1]) + fb * f[1], 1.25));
+            // equal power: the bounce carries the whole send (0.5 lost 3 dB against stereo)
+            self.line[0].push(soft(0.7071 * (x[0] + x[1]) + fb * f[1], 1.25));
             self.line[1].push(soft(fb * f[0], 1.25));
         } else {
             self.line[0].push(soft(x[0] + fb * f[0], 1.25));
@@ -317,6 +322,11 @@ pub struct Engine {
     tone_hp: [Biq; 2],
     tone_lp: [Biq; 2],
     tone_key: (f32, f32),
+    // INSERT: crossover (LR4 low part = dry - high part, sums back perfectly) + CHAOS stutter
+    xo: [[Biq; 2]; 2],
+    xo_f: f32,
+    cg: f32,
+    last_bar: f64,
     // phrase detector + router
     env_f: f32,
     env_s: f32,
@@ -338,6 +348,7 @@ pub struct Engine {
     pub shared: Arc<Shared>,
 }
 
+const DLY_MAKEUP: f32 = 1.16;
 /// Path -> gains (delay, space, pitch-into-delay, send on)
 const PATH_G: [[f32; 4]; 5] = [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.3, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0], [0.0, 0.0, 0.0, 0.0]];
 
@@ -359,6 +370,10 @@ impl Engine {
             send_g: 0.0,
             tone_hp: [Biq::default(); 2],
             tone_lp: [Biq::default(); 2],
+            xo: [[Biq::default(); 2]; 2],
+            xo_f: -1.0,
+            cg: 1.0,
+            last_bar: -1.0,
             tone_key: (-1.0, -1.0),
             env_f: 0.0,
             env_s: 0.0,
@@ -456,7 +471,7 @@ impl Engine {
         }
         // TIME, with CHAOS above 75 % snapping to a neighbouring note value now and then
         let mut div = div_of(time);
-        if chaos > 0.75 && g[3].abs() > 0.6 {
+        if chaos > 0.3 && g[3].abs() > 1.0 - chaos * 0.6 {
             let step = if g[3] > 0.0 { 1 } else { -1 };
             div = (div as i32 + step).clamp(0, DIVS.len() as i32 - 1) as usize;
         }
@@ -464,11 +479,26 @@ impl Engine {
         // SPACE + WASH -> feedback; COLOR (+ CHAOS on the cutoff) -> loop filters
         let fb0 = feedback_of(space);
         let fb = if wash > 0.9 { 1.0 } else { fb0 + (0.985 - fb0) * (wash / 0.9) };
-        let lp_f = (1500.0 * 12f32.powf(color) * 2f32.powf(chaos * 2.0 * g[2]) * (1.0 + wash * 3.0)).clamp(600.0, 19000.0);
+        // 0.3.0: COLOR 50 % = ~13 kHz in the loop, like Serum's delay (repeats stay bright, darken slowly);
+        // COLOR 0 is still dark (3 kHz). Was 1.5 kHz * 12^COLOR (5 kHz at 50 %: dull after two repeats).
+        let lp_f = (3000.0 * 6.333f32.powf(color.powf(0.35)) * 2f32.powf(chaos * 2.0 * g[2]) * (1.0 + wash * 3.0)).clamp(600.0, 19000.0);
         let hp_f = 60.0 + 340.0 * color * color * (1.0 - wash);
         let (lp_a, hp_a) = (op_a(lp_f, sr), op_a(hp_f, sr));
-        let wob_amt = (st.drift * 0.0015 + chaos * 0.004) * sr;
-        let pan = chaos * 0.8 * g[1];
+        let wob_amt = (st.drift * 0.0015 + chaos * 0.012) * sr;
+        let pan = chaos * g[1];
+        let insert = st.mode == 1;
+        if insert && self.xo_f != st.hp {
+            for ch in 0..2 {
+                for k in 0..2 {
+                    self.xo[ch][k].lowpass(st.hp, 0.707, sr);
+                }
+            }
+            self.xo_f = st.hp;
+        }
+        // CHAOS stutter (INSERT): the main sound gated in time, how hard and how fast both random
+        let stut = if insert { (chaos * (0.55 + 0.45 * g[3].abs())).clamp(0.0, 1.0) * (chaos / 0.2).min(1.0) } else { 0.0 };
+        let stut_q: f64 = if g[0] > 0.35 { 0.125 } else if g[0] < -0.35 { 0.5 } else { 0.25 };
+        let a_cg = (1.0 / (0.0015 * sr)).min(1.0);
         // shimmer, CHAOS snaps the interval now and then
         let mut shim_st = SHIMS[st.shim].1;
         if st.shim > 0 && chaos > 0.5 && g[3] < -0.5 {
@@ -478,7 +508,9 @@ impl Engine {
         let shim = if st.shim > 0 { st.shim_amt * (0.5 + 0.5 * space) } else { 0.0 };
         // reverb: SPACE = decay + size + diffusion; WASH = (nearly) endless
         let decay = (0.25 + 0.7 * space + wash * 0.3).min(1.0);
-        let vk = [decay, 0.3 + 0.6 * space, 0.08, (1.0 - color) * 0.8, 0.3 + chaos * 0.5, 0.0, 0.0];
+        // 0.3.0: damping (1-COLOR)^2 * 0.8: COLOR 50 % ~ Serum's bright tail (~10 kHz), COLOR 0 still dark
+        // COLOR -> high-frequency decay ratio ~0.03 (dark) .. ~0.7 at 50 % (Serum-bright) .. 1.0
+        let vk = [decay, 0.3 + 0.6 * space, 0.08, 1.22 * (1.0 - color).powf(3.3), 0.3 + chaos * 0.5, 0.0, 0.0];
         self.verb.control(&vk, VERBS[st.vtype].1);
         self.glue.control(&[st.glue * 0.8, 0.45, 0.45, 0.45, 0.25, 1.0, 0.3], st.g_model);
         let glue_t = (st.glue * 4.0).min(1.0);
@@ -496,7 +528,8 @@ impl Engine {
         for i in 0..len {
             let (il, ir) = (l[i], r[i]);
             // ---- THROW send (already smoothed by the host param; a little more here)
-            self.send_g += a_s * (st.mac[0] - self.send_g);
+            // 0.3.0: THROW on a square-root law (50 % = -3 dB, was -6) so throws sit as loud as Serum's
+            self.send_g += a_s * (st.mac[0].max(0.0).sqrt() - self.send_g);
             // ---- tone shaper (full level: THROW and the THROWS knobs scale it after)
             let mut t = [il, ir];
             for ch in 0..2 {
@@ -505,9 +538,19 @@ impl Engine {
             }
             let s = [t[0] * self.send_g, t[1] * self.send_g];
             for k in 0..throws::N_THR {
-                self.thr_g[k] += a_s * (st.thr[k] - self.thr_g[k]);
+                self.thr_g[k] += a_s * (st.thr[k].max(0.0).sqrt() - self.thr_g[k]);
             }
             let ty = self.thr.tick(t, &self.thr_g, self.beat, spb, fb, lp_a, hp_a, st.ping);
+            let cph = (self.beat / stut_q).fract();
+            self.cg += a_cg * ((if cph < 0.5 { 1.0 } else { 0.0 }) - self.cg);
+            // SCATTER also re-rolls on every new bar, so held sounds get new paths too
+            let bar = (self.beat / 4.0).floor();
+            if bar != self.last_bar {
+                self.last_bar = bar;
+                if st.scatter > 0.0 && self.rng.u() < st.scatter {
+                    self.roll(st);
+                }
+            }
             self.beat += dbeat;
             // ---- phrase detector on the dry: a new phrase = maybe a new path
             let e = il.abs().max(ir.abs());
@@ -559,7 +602,11 @@ impl Engine {
                 vin[1] += self.v_ps[1].tick(self.v_last[1], ratio, win) * shim * 0.45;
             }
             let vy = if st.route == 2 { (0.0, 0.0) } else { self.verb.tick(vin[0], vin[1]) };
+            // 0.3.0: -3 dB so the (now bright) tail sits at Serum's reverb level
+            let vy = (vy.0 * 0.708, vy.1 * 0.708);
             self.v_last = [soft(vy.0, 1.5), soft(vy.1, 1.5)];
+            // 0.3.0: +1.3 dB on the delay so THROW 100 % at COLOR 50 repeats at 0 dB like Serum (loop clip + filters ate it)
+            let dy = [dy[0] * DLY_MAKEUP, dy[1] * DLY_MAKEUP];
             let mut w = if st.route == 1 { [dy[0] * dl_g * 0.6 + vy.0, dy[1] * dl_g * 0.6 + vy.1] } else { [dy[0] * dl_g + vy.0 * vb_g, dy[1] * dl_g + vy.1 * vb_g] };
             w = [w[0] + ty[0], w[1] + ty[1]];
             // CHAOS: pan wander
@@ -584,7 +631,21 @@ impl Engine {
             self.wet_pk = if pk > self.wet_pk { pk } else { self.wet_pk * 0.9998 };
             // ---- out: dry at unity + wet
             self.out_sm += a_mix * (out_t - self.out_sm);
-            let (ol, or) = ((il + w[0] * st.mix) * self.out_sm, (ir + w[1] * st.mix) * self.out_sm);
+            let (ol, or) = if insert {
+                // INSERT: below the crossover passes clean; above it is cut by the CHOPS and the
+                // CHAOS stutter; the effects sit on top. MIX 100% = only the processed sound.
+                let gate = self.thr.gate * (1.0 - stut * (1.0 - self.cg));
+                let mut th = [0.0f32; 2];
+                for (ch, x) in [il, ir].into_iter().enumerate() {
+                    let lo0 = self.xo[ch][0].tick(x);
+                    let lo = self.xo[ch][1].tick(lo0);
+                    th[ch] = lo + (x - lo) * gate;
+                }
+                // (+3 dB on the effects: on the sound itself they have to sit up front)
+                ((il + (th[0] + w[0] * 1.41 - il) * st.mix) * self.out_sm, (ir + (th[1] + w[1] * 1.41 - ir) * st.mix) * self.out_sm)
+            } else {
+                ((il + w[0] * st.mix) * self.out_sm, (ir + w[1] * st.mix) * self.out_sm)
+            };
             let wet = self.byp.next(st.bypass);
             let (ol, or) = (il + (ol - il) * wet, ir + (or - ir) * wet);
             let (ol, or) = self.ceil.tick(ol, or, st.safe);

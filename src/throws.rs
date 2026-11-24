@@ -34,13 +34,15 @@ pub struct Throws {
     /// samples left before everything is silent again (skip the work)
     awake: f32,
     pub act: [f32; N_THR],
+    /// INSERT mode: how open the main sound is right now (the CHOPS cut it in time)
+    pub gate: f32,
 }
 
 impl Throws {
     pub fn new(sr: f32) -> Self {
         let cap = (3.2 * sr) as usize;
         let mut verb = Reverb::new(sr);
-        verb.control(&[0.75, 0.85, 0.0, 0.35, 0.4, 0.0, 0.0], V_HALL);
+        verb.control(&[0.75, 0.85, 0.0, 0.2, 0.4, 0.0, 0.0], V_HALL);
         Self {
             sr,
             verb,
@@ -50,6 +52,7 @@ impl Throws {
             dl: std::array::from_fn(|_| Dly { line: [Line::new(cap), Line::new(cap)], lp: [Lp1::default(); 2], hp: [Lp1::default(); 2] }),
             awake: 0.0,
             act: [0.0; N_THR],
+            gate: 1.0,
         }
     }
     pub fn reset(&mut self) {
@@ -73,6 +76,7 @@ impl Throws {
     #[inline]
     pub fn tick(&mut self, x: [f32; 2], amt: &[f32; N_THR], beat: f64, spb: f32, fb: f32, lp_a: f32, hp_a: f32, ping: bool) -> [f32; 2] {
         let any = amt.iter().any(|a| *a > 1e-4);
+        self.gate = 1.0;
         if any {
             self.awake = 12.0 * self.sr;
         } else if self.awake <= 0.0 {
@@ -105,6 +109,7 @@ impl Throws {
             let ph = (beat / q as f64).fract() as f32;
             let tgt = if ph < 0.5 { 1.0 } else { 0.0 };
             c.g += (tgt - c.g) * (1.0 / (0.0015 * self.sr)).min(1.0);
+            self.gate *= 1.0 - a * (1.0 - c.g);
             for ch in 0..2 {
                 let y = c.line[ch].frac(d);
                 c.line[ch].push(soft(x[ch] * a + 0.72 * y, 1.25));
@@ -124,14 +129,15 @@ impl Throws {
                 y[ch] = v;
             }
             if ping {
-                dl.line[0].push(soft(0.5 * (x[0] + x[1]) * a + fb * y[1], 1.25));
+                dl.line[0].push(soft(0.7071 * (x[0] + x[1]) * a + fb * y[1], 1.25));
                 dl.line[1].push(soft(fb * y[0], 1.25));
             } else {
                 dl.line[0].push(soft(x[0] * a + fb * y[0], 1.25));
                 dl.line[1].push(soft(x[1] * a + fb * y[1], 1.25));
             }
-            out[0] += y[0];
-            out[1] += y[1];
+            // 0.3.0: +1.3 dB, same as the main delay (repeat 1 at 0 dB at full knob)
+            out[0] += y[0] * 1.16;
+            out[1] += y[1] * 1.16;
         }
         for (i, a) in amt.iter().enumerate() {
             self.act[i] = *a;
